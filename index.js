@@ -2,20 +2,26 @@
 
 /**
  * BANKSHOP LINE BOT — 2027 Edition
- * ต้องใช้ Node.js 18 ขึ้นไป และ express (ไม่ต้องใช้ axios แล้ว)
+ * ไฟล์เดียวจบ รันด้วยคำสั่ง: node server.js (Node.js 18 ขึ้นไป ไม่ต้อง npm install)
  *
- * ตั้งค่า Environment Variables บนโฮสต์ (ห้ามใส่ค่าจริงในไฟล์นี้):
- *   LINE_CHANNEL_ACCESS_TOKEN  = Channel access token (ออกใหม่)
- *   LINE_CHANNEL_SECRET        = Channel secret
- *   ADMIN_USER_ID              = userId ของแอดมิน (พิมพ์ "myid" หาบอทเพื่อดู)
+ * ⚠️ ไฟล์นี้มี token จริงอยู่ข้างใน เก็บใน repo แบบ Private เท่านั้น และอย่าส่งต่อให้ใคร
  */
 
 const crypto = require('crypto');
-const express = require('express');
+const http = require('http');
 
-const TOKEN = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
-const SECRET = (process.env.LINE_CHANNEL_SECRET || '').trim();
-const ADMIN_USER_ID = (process.env.ADMIN_USER_ID || '').trim();
+// เปลี่ยน token ใหม่เมื่อไหร่ แก้ที่บรรทัดนี้บรรทัดเดียว
+const MY_TOKEN = 'sS4kjfKeiTz9FujmF3JMltwqfeZZdgERTBWdD32T4pzh0T2nsVAcd+NkM8qfbreAnt2iAIRsIAFVKNwnQj2VtYVCwKZYuDpy85K/Esz65da/Biqr/ZDt+CwJ9z0VCxM07WMc4ti4/kye8oZvlVEYYwdB04t89/1O/w1cDnyilFU=';
+
+// ไม่บังคับ: ถ้าใส่ไว้ บอทจะตรวจว่าข้อความมาจาก LINE จริง
+const MY_SECRET = '';
+
+// ไม่บังคับ: userId ของแอดมิน (พิมพ์ myid หาบอท) เพื่อรับแจ้งเตือนออเดอร์
+const MY_ADMIN_ID = '';
+
+const TOKEN = (process.env.LINE_CHANNEL_ACCESS_TOKEN || process.env.CHANNEL_ACCESS_TOKEN || MY_TOKEN).trim();
+const SECRET = (process.env.LINE_CHANNEL_SECRET || process.env.CHANNEL_SECRET || MY_SECRET).trim();
+const ADMIN_USER_ID = (process.env.ADMIN_USER_ID || MY_ADMIN_ID).trim();
 
 // ───────────── ตั้งค่าร้าน (แก้ตรงนี้ที่เดียว) ─────────────
 const SHOP = 'BANKSHOP';
@@ -66,6 +72,13 @@ const recentOrders = new TtlMap(10 * MINUTE);  // กันส่งเบอร
 const lastOrder = new TtlMap(30 * MINUTE);     // ไว้บอกแอดมินเมื่อลูกค้าแก้เบอร์
 const adminPings = new TtlMap(5 * MINUTE);     // กันแจ้งเตือนแอดมินรัว
 
+// สถานะล่าสุด แสดงที่หน้าแรกของเว็บ (ไม่แสดง token หรือข้อมูลลูกค้า)
+const health = {
+  webhook: '⏳ ยังไม่มีข้อความจาก LINE เข้ามา เช็ก Webhook URL และสวิตช์ Use webhook',
+  reply: '⏳ ยังไม่เคยตอบกลับ',
+  token: '', checkedAt: 0
+};
+
 // ───────────── LINE API ─────────────
 async function lineApi(path, body) {
   try {
@@ -95,13 +108,14 @@ async function reply(replyToken, ...messages) {
     lineApi('chat/loading/start', { chatId, loadingSeconds: 5 }); // ถ้าพลาดก็ยังตอบตามปกติ
     await new Promise(done => setTimeout(done, TYPING_MS));
   }
-  return lineApi('message/reply', { replyToken, messages });
+  const result = await lineApi('message/reply', { replyToken, messages });
+  health.reply = result ? '✅ ตอบกลับสำเร็จ' : '❌ LINE ไม่รับข้อความตอบกลับ ดูสาเหตุใน Logs ของโฮสต์';
+  return result;
 }
 
 async function notifyAdmin(text) {
   if (!ADMIN_USER_ID) {
-    console.warn('ยังไม่ได้ตั้ง ADMIN_USER_ID — แอดมินจะไม่ได้รับแจ้งเตือน');
-    return false;
+    return true; // ไม่ได้ใส่ไว้ แอดมินดูในแชต LINE OA แทน
   }
   return Boolean(await lineApi('message/push', { to: ADMIN_USER_ID, messages: [{ type: 'text', text }] }));
 }
@@ -455,36 +469,87 @@ async function handleEvent(event) {
 
 // ───────────── เซิร์ฟเวอร์ ─────────────
 function validSignature(rawBody, signature) {
-  if (!SECRET || !signature) return false;
+  if (!SECRET) return true; // ไม่ได้ใส่ secret = ข้ามการตรวจ เหมือนไฟล์เดิม
+  if (!signature) return false;
   const expected = crypto.createHmac('sha256', SECRET).update(rawBody).digest();
   const given = Buffer.from(signature, 'base64');
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
-const app = express();
-app.disable('x-powered-by');
+async function statusPage() {
+  if (TOKEN && Date.now() - health.checkedAt > MINUTE) {
+    health.checkedAt = Date.now();
+    health.token = (await lineApi('info')) ? '✅ ใช้งานได้' : '❌ ใช้ไม่ได้ ออก token ใหม่แล้วแก้ที่ MY_TOKEN';
+  }
+  return [
+    `${SHOP} BOT 2027`, '',
+    `1. Access token: ${TOKEN ? health.token || '⏳ กำลังเช็ก รีเฟรชอีกครั้ง' : '❌ ยังไม่ได้ใส่ MY_TOKEN'}`,
+    `2. Channel secret: ${SECRET ? '✅ ตั้งแล้ว' : '⚠️ ไม่ได้ใส่ (ไม่บังคับ บอทตอบได้ปกติ)'}`,
+    `3. แจ้งเตือนแอดมิน: ${ADMIN_USER_ID ? '✅ ตั้งแล้ว' : '⚠️ ไม่ได้ใส่ (ไม่บังคับ ดูเบอร์ลูกค้าในแชต LINE OA)'}`,
+    `4. รับข้อความจาก LINE: ${health.webhook}`,
+    `5. ตอบกลับลูกค้า: ${health.reply}`
+  ].join('\n');
+}
 
-app.get('/', (req, res) => res.send(`${SHOP} BOT 2027 RUNNING`));
-app.get('/webhook', (req, res) => res.send('LINE WEBHOOK READY'));
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size <= 1024 * 1024) chunks.push(chunk);
+    });
+    req.on('end', () => resolve(size > 1024 * 1024 ? null : Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
 
-app.post('/webhook', express.raw({ type: () => true, limit: '1mb' }), async (req, res) => {
-  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-  if (!validSignature(raw, req.get('x-line-signature'))) return res.sendStatus(401);
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end(body);
+}
+
+async function handleRequest(req, res) {
+  const path = req.url.split('?')[0].replace(/\/+$/, '') || '/';
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    if (path === '/') return send(res, 200, await statusPage());
+    if (path === '/webhook') return send(res, 200, 'LINE WEBHOOK READY');
+    return send(res, 404, 'Not found');
+  }
+  if (req.method !== 'POST' || path !== '/webhook') return send(res, 404, 'Not found');
+
+  const raw = await readBody(req);
+  if (!raw) return send(res, 413, 'Too large');
+
+  const signature = req.headers['x-line-signature'];
+  if (!validSignature(raw, signature)) {
+    if (signature) health.webhook = '❌ Channel secret ไม่ตรงกับบอทตัวนี้';
+    return send(res, 401, 'Unauthorized');
+  }
 
   let events;
   try {
-    events = JSON.parse(raw.toString('utf8')).events || [];
+    events = JSON.parse(raw.toString('utf8')).events;
   } catch {
-    return res.sendStatus(400);
+    return send(res, 400, 'Bad request');
   }
+  if (!Array.isArray(events)) events = [];
 
-  res.json({ status: 'ok' });
+  health.webhook = '✅ เชื่อมต่อแล้ว';
+  send(res, 200, 'OK');
   const results = await Promise.allSettled(events.map(handleEvent));
   for (const r of results) if (r.status === 'rejected') console.error('Event error:', r.reason);
+}
+
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch(err => {
+    console.error('Server error:', err.message);
+    if (!res.headersSent) send(res, 500, 'Error');
+  });
 });
 
-if (!TOKEN) console.error('❌ ยังไม่ได้ตั้ง LINE_CHANNEL_ACCESS_TOKEN — บอทจะตอบไม่ได้');
-if (!SECRET) console.error('❌ ยังไม่ได้ตั้ง LINE_CHANNEL_SECRET — webhook จะถูกปฏิเสธทั้งหมด');
+if (!TOKEN) console.error('❌ ยังไม่ได้ใส่ MY_TOKEN — บอทจะตอบไม่ได้');
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`${SHOP} BOT 2027 running on port ${PORT}`));
+server.listen(PORT, () => console.log(`${SHOP} BOT 2027 running on port ${PORT}`));
