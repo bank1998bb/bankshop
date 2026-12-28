@@ -26,22 +26,29 @@ const ADMIN_USER_ID = (process.env.ADMIN_USER_ID || MY_ADMIN_ID).trim();
 // ───────────── ตั้งค่าร้าน (แก้ตรงนี้ที่เดียว) ─────────────
 const SHOP = 'BANKSHOP';
 
-// หน้าตาบอท: 'text' = ข้อความธรรมดาแบบเดิม / 'card' = การ์ดดีไซน์ 2027
+// หน้าตาบอท: 'text' = ข้อความธรรมดาแบบเดิม / 'card' = การ์ดดีไซน์ใหม่ 2027
 const STYLE = 'card';
 
 // เอฟเฟกต์ "กำลังพิมพ์..." ก่อนตอบ (มิลลิวินาที) ใส่ 0 = ปิด
 const TYPING_MS = 700;
 
-// สีการ์ด: color = ปุ่มและราคา, ink = ตัวหนังสือหัวการ์ด, soft = พื้นหัวการ์ด
-const AIS_THEME = { color: '#3F850C', ink: '#2F6409', soft: '#E9F7D8', color2: '#47890D' };
-const TRUE_THEME = { color: '#D92532', ink: '#A81824', soft: '#FFE8EA', color2: '#DB2F48' };
+// โทนสี: พื้นดำ ปุ่มเขียวมะนาว (เปลี่ยนสีทั้งบอทได้ที่นี่)
+const C = {
+  bg: '#0B0C0E', surface: '#1C1D22', raised: '#2A2B32',
+  text: '#F6F7F9', muted: '#A9ACB6', lime: '#D3FF6B', onLime: '#12140A',
+  ais: '#7ED957', true: '#FF7A6B',
+  limited: { text: '#FFD37A', bg: '#2B2314' },   // ป้ายโปรจำกัด
+  unlimited: { text: '#D3FF6B', bg: '#1F2912' }  // ป้ายโปรไม่จำกัด
+};
 
+// limited: true = จำกัดปริมาณเน็ต / false = ไม่จำกัด (ป้ายและรายละเอียดเปลี่ยนตามเอง)
+// data = ปริมาณเน็ต (แสดงบรรทัดแรกของรายละเอียด), note = ข้อความเสริม (เว้นว่างได้)
 // active: false = ปิดขาย / true = เปิดขาย
 const PACKAGES = [
-  { id: 'AIS300', name: 'AIS 300', price: 300, speed: '10 Mbps', data: '100 GB', validity: '30 วัน', tag: 'คุ้มค่า', ...AIS_THEME, active: true },
-  { id: 'AIS350', name: 'AIS 350', price: 350, speed: '10 Mbps', data: 'ไม่อั้น ไม่ลดความเร็ว', validity: '30 วัน', tag: 'ไม่อั้น', ...AIS_THEME, active: true },
-  { id: 'TRUE300', name: 'TRUE 300', price: 300, speed: '15 Mbps', data: '100 GB', validity: '30 วัน', tag: 'คุ้มค่า', ...TRUE_THEME, active: true },
-  { id: 'TRUE350', name: 'TRUE 350', price: 350, speed: '15 Mbps', data: 'ไม่อั้น ไม่ลดความเร็ว', validity: '30 วัน', tag: 'ไม่อั้น', ...TRUE_THEME, active: true }
+  { id: 'AIS300', name: 'AIS 300', price: 300, speed: '10 Mbps', data: '100 GB', limited: true, note: '', validity: '30 วัน', accent: C.ais, active: true },
+  { id: 'AIS350', name: 'AIS 350', price: 350, speed: '10 Mbps', data: 'ไม่อั้น', limited: false, note: 'ไม่ลดความเร็ว', validity: '30 วัน', accent: C.ais, active: true },
+  { id: 'TRUE300', name: 'TRUE 300', price: 300, speed: '15 Mbps', data: '100 GB', limited: true, note: '', validity: '30 วัน', accent: C.true, active: true },
+  { id: 'TRUE350', name: 'TRUE 350', price: 350, speed: '15 Mbps', data: 'ไม่อั้น', limited: false, note: 'ไม่ลดความเร็ว', validity: '30 วัน', accent: C.true, active: true }
 ];
 
 const onSale = PACKAGES.filter(p => p.active);
@@ -68,8 +75,9 @@ class TtlMap {
 
 const pending = new TtlMap(30 * MINUTE);       // userId -> แพ็กเกจที่กำลังรอเบอร์
 const seenEvents = new TtlMap(60 * MINUTE);    // กัน LINE ส่ง event ซ้ำ
-const recentOrders = new TtlMap(10 * MINUTE);  // กันส่งเบอร์เดิมซ้ำ
+const recentOrders = new TtlMap(10 * MINUTE);  // userId -> ออเดอร์ล่าสุด กันส่งเบอร์เดิมซ้ำ
 const lastOrder = new TtlMap(30 * MINUTE);     // ไว้บอกแอดมินเมื่อลูกค้าแก้เบอร์
+const latest = new TtlMap(30 * 24 * 60 * MINUTE); // userId -> เบอร์ล่าสุด ใช้กับปุ่มใช้เบอร์เดิม (รีสตาร์ตแล้วเริ่มใหม่)
 const adminPings = new TtlMap(5 * MINUTE);     // กันแจ้งเตือนแอดมินรัว
 
 // สถานะล่าสุด แสดงที่หน้าแรกของเว็บ (ไม่แสดง token หรือข้อมูลลูกค้า)
@@ -125,19 +133,13 @@ async function displayName(userId) {
   return (profile && profile.displayName) || 'ไม่ทราบชื่อ';
 }
 
-// ───────────── เวลาไทยและธีมปีใหม่ ─────────────
+// ───────────── เวลาไทย ─────────────
 const thaiNow = () => new Date(Date.now() + 7 * 60 * MINUTE); // อ่านค่าด้วย getUTC* เท่านั้น
 
-function seasonal() {
+function thaiStamp() {
   const d = thaiNow();
-  const year = d.getUTCFullYear();
-  const month = d.getUTCMonth() + 1;
-  const day = d.getUTCDate();
-  if (month === 12 && day >= 20) {
-    return `🎆 อีก ${32 - day} วัน ก้าวสู่ปี ${year + 1}`;
-  }
-  if (month === 1 && day <= 15) return `🎉 สวัสดีปีใหม่ ${year}`;
-  return '';
+  const two = n => String(n).padStart(2, '0');
+  return `${two(d.getUTCDate())}/${two(d.getUTCMonth() + 1)} เวลา ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} น.`;
 }
 
 function greeting() {
@@ -152,134 +154,211 @@ function greeting() {
 const postback = (label, data, displayText = label) => ({ type: 'postback', label, data, displayText });
 // กดแล้วเปิดแป้นพิมพ์ให้ลูกค้าส่งเบอร์ได้ทันที
 const buyAction = (label, p, displayText = label) => ({ ...postback(label, `a=buy&p=${p.id}`, displayText), inputOption: 'openKeyboard' });
+const editAction = p => ({ ...buyAction('แก้เบอร์', p), data: `a=edit&p=${p.id}` });
 const quick = actions => ({ items: actions.map(action => ({ type: 'action', action })) });
 
 const mainQuick = () => quick([
   ...onSale.map(p => buyAction(p.name, p)),
+  postback('✨ ช่วยเลือก', 'a=guide'),
+  postback('⚖️ เทียบแพ็กเกจ', 'a=compare'),
+  postback('📞 เบอร์ที่แจ้งไว้', 'a=mine'),
   postback('👨‍💻 ติดต่อแอดมิน', 'a=admin')
 ]);
 
 const say = (text, quickReply = mainQuick()) => ({ type: 'text', text, quickReply });
 
-const row = (label, value) => ({
-  type: 'box', layout: 'baseline', spacing: 'sm',
-  contents: [
-    { type: 'text', text: label, size: 'sm', color: '#64706A', flex: 3 },
-    { type: 'text', text: value, size: 'sm', color: '#1F2937', weight: 'bold', flex: 5, wrap: true }
+const fullData = p => [p.data, p.note].filter(Boolean).join(' ');
+const limitLabel = p => (p.limited ? 'จำกัด' : 'ไม่จำกัด');
+
+// รายละเอียดของแต่ละโปร คิดจากค่าใน PACKAGES
+function details(p) {
+  const days = parseInt(p.validity, 10);
+  const gb = /GB/i.test(p.data) ? parseFloat(p.data) : 0;
+  if (!p.limited) {
+    return [`เน็ต${p.data} ไม่จำกัดปริมาณ`, p.note, `ความเร็ว ${p.speed}`, `ใช้ได้ ${p.validity}`].filter(Boolean);
+  }
+  return [
+    `เน็ตรวม ${p.data}`,
+    gb && days ? `เฉลี่ยวันละประมาณ ${(gb / days).toFixed(1)} GB` : '',
+    p.note, `ความเร็ว ${p.speed}`, `ใช้ได้ ${p.validity}`
+  ].filter(Boolean);
+}
+
+const txt = (text, size, color, extra = {}) => ({ type: 'text', text, size, color, ...extra });
+const vbox = (contents, extra = {}) => ({ type: 'box', layout: 'vertical', contents, ...extra });
+const hbox = (contents, extra = {}) => ({ type: 'box', layout: 'horizontal', contents, ...extra });
+
+const limitChip = p => {
+  const tone = p.limited ? C.limited : C.unlimited;
+  return vbox([txt(limitLabel(p), 'xs', tone.text, { weight: 'bold' })], {
+    flex: 0, cornerRadius: '20px', backgroundColor: tone.bg,
+    paddingTop: '4px', paddingBottom: '4px', paddingStart: '11px', paddingEnd: '11px'
+  });
+};
+
+const nameLine = (p, size = 'md') => ({
+  type: 'text', gravity: 'center', contents: [
+    { type: 'span', text: '● ', size: 'sm', color: p.accent },
+    { type: 'span', text: p.name, size, weight: 'bold', color: p.accent }
   ]
 });
 
-const gradient = (startColor, endColor, angle = '135deg') => ({ type: 'linearGradient', angle, startColor, endColor });
-
-const badge = (text, p) => ({
-  type: 'box', layout: 'vertical', flex: 0, cornerRadius: '20px', backgroundColor: '#FFFFFF',
-  paddingTop: '3px', paddingBottom: '3px', paddingStart: '10px', paddingEnd: '10px',
-  contents: [{ type: 'text', text, size: 'xs', color: p.ink, weight: 'bold' }]
+const mainButton = (label, action) => vbox([txt(label, 'md', C.onLime, { weight: 'bold', align: 'center' })], {
+  cornerRadius: '18px', paddingAll: '15px', backgroundColor: C.lime, action
 });
 
-const pill = (label, p) => ({
-  type: 'box', layout: 'vertical', cornerRadius: '24px', paddingAll: '13px',
-  background: gradient(p.color, p.color2, '90deg'),
-  action: buyAction(label, p, `สมัคร ${p.name}`),
-  contents: [{ type: 'text', text: label, align: 'center', color: '#FFFFFF', weight: 'bold', size: 'md' }]
+const subButton = (label, action) => vbox([txt(label, 'sm', C.text, { weight: 'bold', align: 'center' })], {
+  cornerRadius: '16px', paddingAll: '13px', backgroundColor: C.surface, action
 });
 
-function packageBubble(p) {
-  return {
-    type: 'bubble',
-    size: 'kilo',
-    header: {
-      type: 'box', layout: 'vertical', paddingAll: '18px', spacing: 'sm',
-      background: gradient(p.soft, '#FFFFFF'),
-      contents: [
-        { type: 'box', layout: 'horizontal', contents: [badge(p.tag, p), { type: 'filler' }] },
-        { type: 'text', text: p.name, size: 'xl', color: p.ink, weight: 'bold' },
-        {
-          type: 'text', contents: [
-            { type: 'span', text: String(p.price), size: '3xl', color: p.color, weight: 'bold' },
-            { type: 'span', text: ` บาท / ${p.validity}`, size: 'sm', color: '#64706A' }
-          ]
-        }
-      ]
-    },
-    body: {
-      type: 'box', layout: 'vertical', spacing: 'md', paddingAll: '18px', backgroundColor: '#FFFFFF',
-      contents: [row('🚀 ความเร็ว', p.speed), row('📶 เน็ต', p.data), row('🗓️ ใช้ได้', p.validity)]
-    },
-    footer: {
-      type: 'box', layout: 'vertical', paddingAll: '14px', backgroundColor: '#FFFFFF',
-      contents: [pill('เลือกแพ็กเกจนี้', p)]
-    }
-  };
+const surface = (contents, extra = {}) => vbox(contents, { backgroundColor: C.surface, cornerRadius: '18px', paddingAll: '14px', ...extra });
+
+const bubble = (size, contents) => ({
+  type: 'bubble', size, body: vbox(contents, { paddingAll: '18px', spacing: 'lg', backgroundColor: C.bg })
+});
+
+// กล่องรายละเอียด: เหลือง = จำกัด, เขียว = ไม่จำกัด
+function detailBox(p) {
+  const tone = p.limited ? C.limited : C.unlimited;
+  return vbox([
+    txt(p.limited ? '⚠️ โปรนี้จำกัดปริมาณเน็ต' : '✅ โปรนี้ไม่จำกัดเน็ต', 'sm', tone.text, { weight: 'bold' }),
+    ...details(p).map(line => txt(`• ${line}`, 'sm', C.text, { wrap: true }))
+  ], { backgroundColor: tone.bg, cornerRadius: '18px', paddingAll: '14px', spacing: 'sm' });
 }
 
-// แถบขั้นตอน: เลือกแพ็กเกจ > ส่งเบอร์ > แอดมินทำรายการ
-function stepper(step, p) {
-  return {
-    type: 'box', layout: 'horizontal', spacing: 'sm',
-    contents: ['เลือกแพ็กเกจ', 'ส่งเบอร์', 'รอแอดมิน'].map((label, i) => ({
-      type: 'box', layout: 'vertical', spacing: 'xs', flex: 1,
-      contents: [
-        { type: 'box', layout: 'vertical', height: '5px', cornerRadius: '3px', backgroundColor: i < step ? p.color : '#E5E7EB', contents: [{ type: 'filler' }] },
-        { type: 'text', text: label, size: 'xxs', align: 'center', color: i < step ? p.ink : '#64706A', weight: i === step - 1 ? 'bold' : 'regular' }
-      ]
-    }))
-  };
+// ถ้ามี phone แปลว่าลูกค้าส่งเบอร์มาก่อนแล้ว กดเลือกแพ็กเกจแล้วจบเลย
+function packageBubble(p, phone) {
+  const action = phone
+    ? postback('เลือกแพ็กเกจนี้', `a=phone&p=${p.id}&t=${phone}`, `สมัคร ${p.name}`)
+    : buyAction('เลือกแพ็กเกจนี้', p, `สมัคร ${p.name}`);
+  return bubble('kilo', [
+    hbox([nameLine(p), limitChip(p)]),
+    { type: 'text', contents: [
+      { type: 'span', text: String(p.price), size: 'lg', weight: 'bold', color: C.lime },
+      { type: 'span', text: ` บาท • ${p.validity}`, size: 'sm', color: C.muted }
+    ] },
+    detailBox(p),
+    { type: 'filler' },
+    mainButton('เลือกแพ็กเกจนี้', action)
+  ]);
 }
 
-function statusCard({ p, step, title, rows, note, altText, quickReply }) {
+// แถบขั้นตอน: เลือกแพ็กเกจ > แจ้งเบอร์ (จบ)
+const stepper = done => hbox(['เลือกแพ็กเกจ', 'แจ้งเบอร์'].map((label, i) => vbox([
+  vbox([{ type: 'filler' }], { height: '5px', cornerRadius: '3px', backgroundColor: i < done ? C.lime : C.raised }),
+  txt(label, 'xs', i === done - 1 ? C.text : C.muted, { align: 'center', weight: i === done - 1 ? 'bold' : 'regular' })
+], { flex: 1, spacing: 'sm' })), { spacing: 'xs' });
+
+// การ์ดเบอร์โทร ใช้ทั้งตอนขอเบอร์ (ยังไม่มี phone) และตอนรับเบอร์แล้ว
+// oldPhone = เบอร์ที่เคยแจ้ง (มีปุ่มใช้เบอร์เดิม), savedAt = เปิดดูเบอร์ที่แจ้งไว้
+function phoneCard(p, phone, quickReply, { oldPhone, savedAt } = {}) {
+  const typeNumber = { type: 'postback', label: 'พิมพ์เบอร์', data: `a=type&p=${p.id}`, inputOption: 'openKeyboard' };
+  const title = savedAt ? 'เบอร์ที่แจ้งไว้ล่าสุด' : phone ? 'รับเบอร์เรียบร้อยครับ' : 'ส่งเบอร์ได้เลยครับ';
+  const sub = savedAt ? `แจ้งเมื่อ ${savedAt}` : phone ? 'รอแอดมินทำรายการสักครู่นะครับ 🙏' : 'แตะช่องด้านล่าง หรือพิมพ์เบอร์ส่งในแชต';
   return {
     type: 'flex',
-    altText,
-    contents: {
-      type: 'bubble',
-      size: 'mega',
-      header: {
-        type: 'box', layout: 'vertical', paddingAll: '18px', spacing: 'lg',
-        background: gradient(p.soft, '#FFFFFF', '180deg'),
-        contents: [stepper(step, p), { type: 'text', text: title, size: 'lg', weight: 'bold', color: p.ink, wrap: true }]
-      },
-      body: {
-        type: 'box', layout: 'vertical', spacing: 'md', paddingAll: '18px', backgroundColor: '#FFFFFF',
-        contents: [
-          ...rows,
-          {
-            type: 'box', layout: 'vertical', cornerRadius: '12px', paddingAll: '13px', backgroundColor: p.soft, margin: 'lg',
-            contents: [{ type: 'text', text: note, size: 'sm', color: p.ink, weight: 'bold', align: 'center', wrap: true }]
-          }
-        ]
-      }
-    },
+    altText: savedAt ? `${title} ${prettyPhone(phone)}`
+      : phone ? `รับเบอร์ ${prettyPhone(phone)} แล้วครับ รอแอดมินทำรายการสักครู่นะครับ`
+        : `เลือก ${p.name} แล้ว ส่งเบอร์มือถือ 10 หลักได้เลยครับ`,
+    contents: bubble('mega', [
+      vbox([
+        ...(savedAt ? [] : [txt(phone ? '● ครบแล้ว' : '● ขั้นที่ 2 จาก 2', 'sm', phone ? C.lime : C.true, { weight: 'bold' })]),
+        txt(title, 'lg', C.text, { weight: 'bold', wrap: true }),
+        txt(sub, 'sm', C.muted, { wrap: true })
+      ], { spacing: 'sm' }),
+      ...(savedAt ? [] : [stepper(2)]),
+      surface([
+        txt(phone ? 'เบอร์ที่แจ้ง' : 'เบอร์มือถือ 10 หลัก', 'xs', C.muted, { align: 'center' }),
+        txt(phone ? prettyPhone(phone) : '0••-•••-••••', 'xl', phone ? C.text : C.muted, { weight: 'bold', align: 'center' })
+      ], { spacing: 'xs', ...(phone ? {} : { borderWidth: '2px', borderColor: C.lime, action: typeNumber }) }),
+      surface([
+        hbox([nameLine(p), limitChip(p)]),
+        hbox([
+          txt(`${p.data} • ${p.speed} • ${p.validity.replace(' ', '\u00A0')}`, 'xs', C.muted, { wrap: true, flex: 5, gravity: 'center' }),
+          txt(`${p.price} บาท`, 'md', C.text, { weight: 'bold', align: 'end', flex: 3 })
+        ], { spacing: 'md' })
+      ], { spacing: 'md' }),
+      ...(phone
+        ? [subButton('เบอร์ผิด? แก้เบอร์', editAction(p))]
+        : [vbox([
+          mainButton('พิมพ์เบอร์', typeNumber),
+          ...(oldPhone ? [subButton(`ใช้เบอร์เดิม ${prettyPhone(oldPhone)}`,
+            postback('ใช้เบอร์เดิม', `a=phone&p=${p.id}&t=${oldPhone}`, `ใช้เบอร์เดิม ${prettyPhone(oldPhone)}`))] : [])
+        ], { spacing: 'md' })])
+    ]),
     quickReply
   };
 }
 
+const plainCard = (altText, contents) => ({
+  type: 'flex', altText: altText.slice(0, 400), contents: bubble('mega', contents), quickReply: mainQuick()
+});
+
 function welcomeCard() {
-  const festive = seasonal();
-  return {
-    type: 'flex',
-    altText: `ยินดีต้อนรับสู่ ${SHOP}`,
-    contents: {
-      type: 'bubble',
-      size: 'mega',
-      body: {
-        type: 'box', layout: 'vertical', paddingAll: '20px', spacing: 'sm',
-        background: { ...gradient(AIS_THEME.soft, TRUE_THEME.soft, '90deg'), centerColor: '#FFFFFF', centerPosition: '50%' },
-        contents: [
-          { type: 'text', text: greeting(), size: 'sm', color: '#4B5563' },
-          { type: 'text', text: SHOP, size: 'xxl', weight: 'bold', color: '#1F2937' },
-          { type: 'text', text: 'เน็ตรายเดือน AIS และ TRUE', size: 'sm', color: '#4B5563', wrap: true },
-          ...(festive ? [{ type: 'text', text: festive, size: 'md', weight: 'bold', color: TRUE_THEME.ink, margin: 'md', wrap: true }] : [])
-        ]
-      }
-    }
-  };
+  const half = (label, action) => vbox([subButton(label, action)], { flex: 1 });
+  return plainCard(`ยินดีต้อนรับสู่ ${SHOP}`, [
+    vbox([
+      txt(greeting(), 'sm', C.muted),
+      txt(SHOP, 'xl', C.text, { weight: 'bold' }),
+      txt('เน็ตรายเดือน AIS และ TRUE', 'sm', C.muted, { wrap: true })
+    ], { spacing: 'xs' }),
+    txt('เลือกแพ็กเกจ แล้วแจ้งเบอร์ แค่นี้จบเลยครับ', 'sm', C.lime, { weight: 'bold', wrap: true }),
+    hbox([half('✨ ช่วยเลือก', postback('ช่วยเลือก', 'a=guide')), half('⚖️ เทียบแพ็กเกจ', postback('เทียบแพ็กเกจ', 'a=compare'))], { spacing: 'md' })
+  ]);
 }
 
-const packageCards = (list = onSale) => ({
+// เทียบทุกแพ็กเกจในการ์ดเดียว แยกกลุ่มไม่จำกัด/จำกัด แตะแถวไหนก็สมัครได้เลย
+function compareMessages() {
+  if (STYLE !== 'card') return [say(packageText())];
+  const line = p => hbox([
+    vbox([nameLine(p), txt(`${p.data} • ${p.speed}`, 'sm', C.text), txt([p.validity, p.note].filter(Boolean).join(' • '), 'xs', C.muted, { wrap: true })], { flex: 1, spacing: 'xs' }),
+    vbox([txt(`${p.price} บาท`, 'sm', C.onLime, { weight: 'bold', align: 'center' })], {
+      flex: 0, width: '78px', backgroundColor: C.lime, cornerRadius: '20px', paddingTop: '9px', paddingBottom: '9px'
+    })
+  ], { backgroundColor: C.surface, cornerRadius: '18px', paddingAll: '14px', spacing: 'md', alignItems: 'center', action: buyAction('เลือก', p, `สมัคร ${p.name}`) });
+  const group = (title, tone, list) => (list.length ? [vbox([txt(title, 'sm', tone.text, { weight: 'bold' }), ...list.map(line)], { spacing: 'md' })] : []);
+  return [plainCard(`เทียบแพ็กเกจ: ${onSale.map(p => `${p.name} ${limitLabel(p)}`).join(', ')}`, [
+    vbox([txt('เทียบแพ็กเกจ', 'lg', C.text, { weight: 'bold' }), txt('แตะแพ็กเกจที่ต้องการได้เลย', 'sm', C.muted)], { spacing: 'xs' }),
+    ...group('✅ ไม่จำกัดเน็ต', C.unlimited, onSale.filter(p => !p.limited)),
+    ...group('⚠️ จำกัดปริมาณเน็ต', C.limited, onSale.filter(p => p.limited))
+  ])];
+}
+
+// ช่วยเลือก: ถามการใช้งาน > ถามค่าย > แนะนำแพ็กเกจ
+const USES = { light: '💬 แชต เล่นโซเชียล', heavy: '🎬 ดูหนัง เล่นเกม' };
+const brandsOnSale = [...new Set(onSale.map(p => p.name.split(' ')[0]))];
+
+function guideMessages(use, brand) {
+  const ask = (title, step, choices) => STYLE === 'card'
+    ? [plainCard(title, [
+      vbox([txt(`● ช่วยเลือก ${step} จาก 2`, 'sm', C.true, { weight: 'bold' }), txt(title, 'lg', C.text, { weight: 'bold', wrap: true })], { spacing: 'sm' }),
+      vbox(choices.map(([label, data]) => subButton(label, postback(label, data))), { spacing: 'md' })
+    ])]
+    : [say(title, quick(choices.map(([label, data]) => postback(label, data))))];
+
+  if (!USES[use]) return ask('ปกติใช้เน็ตแบบไหนครับ?', 1, Object.entries(USES).map(([k, label]) => [label, `a=guide&u=${k}`]));
+  if (!brand && brandsOnSale.length > 1) {
+    return ask('ใช้ซิมค่ายไหนครับ?', 2, brandsOnSale.map(b => [`ซิม ${b}`, `a=guide&u=${use}&b=${b}`]));
+  }
+  // ใช้ทั่วไป = ราคาถูกสุดของค่าย, ใช้หนัก = โปรไม่จำกัดก่อน
+  const list = onSale.filter(p => !brand || p.name.startsWith(brand)).sort((a, b) => a.price - b.price);
+  if (!list.length) return packageMenu();
+  const pick = use === 'heavy' ? list.find(p => !p.limited) || list[list.length - 1] : list[0];
+  return packageMenu([pick], `แนะนำ ${pick.name} ครับ เป็นโปร${limitLabel(pick)}เน็ต 👇`);
+}
+
+function myNumberMessages(userId) {
+  const saved = latest.get(userId);
+  const p = saved && PACKAGES.find(x => x.id === saved.id);
+  if (!p) return [say('ไม่พบเบอร์ที่แจ้งไว้ครับ เลือกแพ็กเกจแล้วส่งเบอร์ได้เลย หรือกดติดต่อแอดมินได้ครับ')];
+  if (STYLE === 'card') return [phoneCard(p, saved.phone, mainQuick(), { savedAt: saved.at })];
+  return [say(`เบอร์ที่แจ้งไว้ล่าสุด\n\n📱 แพ็กเกจ ${p.name}\n📞 เบอร์ ${prettyPhone(saved.phone)}\n🕒 ${saved.at}`)];
+}
+
+const packageCards = (list = onSale, phone) => ({
   type: 'flex',
   altText: `แพ็กเกจ ${SHOP}: ${list.map(p => p.name).join(', ')}`.slice(0, 400),
-  contents: { type: 'carousel', contents: list.map(packageBubble) },
+  contents: { type: 'carousel', contents: list.map(p => packageBubble(p, phone)) },
   quickReply: mainQuick()
 });
 
@@ -287,7 +366,7 @@ function packageText(list = onSale) {
   const brands = [...new Set(list.map(p => p.name.split(' ')[0]))];
   return brands.map(brand => [
     `📱 ${brand}`,
-    ...list.filter(p => p.name.startsWith(brand)).map(p => `• ${p.name} — ${p.speed} / ${p.data} / ${p.validity}`)
+    ...list.filter(p => p.name.startsWith(brand)).map(p => `• ${p.name} (${limitLabel(p)}) — ${p.price} บาท / ${p.speed} / ${fullData(p)} / ${p.validity}`)
   ].join('\n')).join('\n\n');
 }
 
@@ -298,8 +377,7 @@ function packageMenu(list = onSale, intro = 'สนใจแพ็กเกจ�
 
 function welcome() {
   if (STYLE === 'card') return [welcomeCard(), packageCards()];
-  const festive = seasonal();
-  return packageMenu(onSale, `${greeting()}\nยินดีต้อนรับสู่ ${SHOP}${festive ? `\n${festive}` : ''}`);
+  return packageMenu(onSale, `${greeting()}\nยินดีต้อนรับสู่ ${SHOP}`);
 }
 
 // ───────────── อ่านข้อความลูกค้า ─────────────
@@ -322,50 +400,42 @@ function findPackage(text, list) {
 }
 
 // ───────────── ขั้นตอนการขาย ─────────────
-function askPhone(userId, p) {
+function askPhone(userId, p, editing = false) {
+  const oldPhone = editing ? undefined : (latest.get(userId) || {}).phone;
   pending.set(userId, p.id);
-  const quickReply = quick([postback('เปลี่ยนแพ็กเกจ', 'a=menu'), postback('ยกเลิก', 'a=cancel'), postback('👨‍💻 ติดต่อแอดมิน', 'a=admin')]);
-  if (STYLE === 'card') {
-    return statusCard({
-      p, step: 2, quickReply,
-      title: `${p.name} • ${p.price} บาท`,
-      rows: [row('🚀 ความเร็ว', p.speed), row('📶 ปริมาณเน็ต', p.data), row('🗓️ ระยะเวลา', p.validity)],
-      note: '📲 ส่งเบอร์โทรศัพท์ 10 หลักที่ต้องการสมัครได้เลยครับ',
-      altText: `เลือก ${p.name} แล้ว ส่งเบอร์โทรศัพท์ 10 หลักได้เลยครับ`
-    });
-  }
+  const quickReply = quick([
+    ...(oldPhone ? [postback('📞 ใช้เบอร์เดิม', `a=phone&p=${p.id}&t=${oldPhone}`, `ใช้เบอร์เดิม ${prettyPhone(oldPhone)}`)] : []),
+    postback('เปลี่ยนแพ็กเกจ', 'a=menu'), postback('ยกเลิก', 'a=cancel'), postback('👨‍💻 ติดต่อแอดมิน', 'a=admin')]);
+  if (STYLE === 'card') return phoneCard(p, null, quickReply, { oldPhone });
   return say(
-    `📱 แพ็กเกจ ${p.name}\n\n💰 ราคา ${p.price} บาท\n🚀 ความเร็ว ${p.speed}\n📶 ปริมาณเน็ต ${p.data}\n🗓️ ระยะเวลา ${p.validity}\n\nส่งเบอร์โทรศัพท์ 10 หลักที่ต้องการสมัครได้เลยครับ`,
+    `📱 แพ็กเกจ ${p.name}\n\n💰 ราคา ${p.price} บาท\n🚀 ความเร็ว ${p.speed}\n📶 ปริมาณเน็ต ${fullData(p)} (${limitLabel(p)})\n🗓️ ระยะเวลา ${p.validity}\n\nส่งเบอร์โทรศัพท์ 10 หลักที่ต้องการสมัครได้เลยครับ`,
     quickReply
   );
 }
 
-const askPackageFor = phone => say(
-  `ได้รับเบอร์ ${prettyPhone(phone)} แล้วครับ\nต้องการสมัครแพ็กเกจไหนครับ?`,
-  quick([...onSale.map(p => postback(p.name, `a=phone&p=${p.id}&t=${phone}`)), postback('ยกเลิก', 'a=cancel')])
-);
+function askPackageFor(phone) {
+  const ask = `ได้รับเบอร์ ${prettyPhone(phone)} แล้วครับ\nต้องการสมัครแพ็กเกจไหนครับ?`;
+  const quickReply = quick([...onSale.map(p => postback(p.name, `a=phone&p=${p.id}&t=${phone}`)), postback('ยกเลิก', 'a=cancel')]);
+  if (STYLE === 'card') return [{ type: 'text', text: ask }, { ...packageCards(onSale, phone), quickReply }];
+  return [say(ask, quickReply)];
+}
 
 async function takeOrder(event, userId, p, phone) {
   pending.delete(userId);
-  const afterOrder = quick([buyAction('แก้เบอร์', p), postback('👨‍💻 ติดต่อแอดมิน', 'a=admin')]);
-  const key = `${userId}:${p.id}:${phone}`;
+  const afterOrder = quick([editAction(p), postback('👨‍💻 ติดต่อแอดมิน', 'a=admin')]);
+  const key = `${p.id}:${phone}`;
 
-  if (recentOrders.get(key)) {
+  if (recentOrders.get(userId) === key) {
     await reply(event.replyToken, say(`เบอร์ ${prettyPhone(phone)} รับไว้เรียบร้อยแล้วครับ ✅\nรอแอดมินทำรายการสักครู่นะครับ 🙏`, afterOrder));
     return;
   }
-  recentOrders.set(key, true);
+  recentOrders.set(userId, key);
+  latest.set(userId, { id: p.id, phone, at: thaiStamp() });
   const previous = lastOrder.get(userId);
   lastOrder.set(userId, `${p.name} เบอร์ ${phone}`);
 
   await reply(event.replyToken, STYLE === 'card'
-    ? statusCard({
-      p, step: 3, quickReply: afterOrder,
-      title: 'ได้รับเบอร์เรียบร้อยแล้วครับ ✅',
-      rows: [row('📱 แพ็กเกจ', p.name), row('📞 เบอร์', prettyPhone(phone)), row('💰 ราคา', `${p.price} บาท`)],
-      note: 'รอแอดมินทำรายการสักครู่นะครับ 🙏',
-      altText: 'ได้รับเบอร์เรียบร้อยแล้วครับ รอแอดมินทำรายการสักครู่นะครับ'
-    })
+    ? phoneCard(p, phone, afterOrder)
     : say(
     `ได้รับเบอร์เรียบร้อยแล้วครับ ✅\n\n📱 แพ็กเกจ ${p.name}\n📞 เบอร์ ${prettyPhone(phone)}\n💰 ราคา ${p.price} บาท\n\nรอแอดมินทำรายการสักครู่นะครับ 🙏`,
     afterOrder
@@ -373,7 +443,7 @@ async function takeOrder(event, userId, p, phone) {
 
   const name = await displayName(userId);
   const sent = await notifyAdmin(
-    `🔔 ลูกค้าส่งเบอร์แล้ว\n\nลูกค้า: ${name}\nแพ็กเกจ: ${p.name}\nเบอร์: ${phone}\nราคา: ${p.price} บาท${previous ? `\n\n⚠️ ก่อนหน้านี้ส่ง: ${previous}\nอาจเป็นการแก้เบอร์ เช็กกับลูกค้าก่อนทำรายการ` : ''}`
+    `🔔 ลูกค้าส่งเบอร์แล้ว\n\nลูกค้า: ${name}\nแพ็กเกจ: ${p.name}\nเบอร์: ${phone}\nราคา: ${p.price} บาท${previous ? `\n\n⚠️ ก่อนหน้านี้ส่ง: ${previous}\nอาจเป็นการแก้เบอร์หรือสั่งเพิ่ม เช็กกับลูกค้าก่อนทำรายการ` : ''}`
   );
   if (!sent) console.error(`แจ้งแอดมินไม่สำเร็จ: ${name} | ${p.name} | ${phone}`);
 }
@@ -404,6 +474,11 @@ async function handlePostback(event, userId) {
     case 'admin': return contactAdmin(event, userId, 'กดปุ่มติดต่อแอดมิน');
     case 'cancel': return cancel(event, userId);
     case 'buy': return reply(token, ...(p ? [askPhone(userId, p)] : packageMenu()));
+    case 'edit': return reply(token, ...(p ? [askPhone(userId, p, true)] : packageMenu()));
+    case 'compare': return reply(token, ...compareMessages());
+    case 'guide': return reply(token, ...guideMessages(q.get('u'), q.get('b')));
+    case 'mine': return reply(token, ...myNumberMessages(userId));
+    case 'type': if (p) pending.set(userId, p.id); return; // แค่เปิดแป้นพิมพ์ ไม่ต้องตอบ
     case 'phone': return p && phone ? takeOrder(event, userId, p, phone) : reply(token, ...packageMenu());
   }
 }
@@ -433,15 +508,27 @@ async function handleText(event, userId) {
 
   const waiting = onSale.find(p => p.id === pending.get(userId));
   if (phone && waiting) return takeOrder(event, userId, waiting, phone);
-  if (phone && isOnlyPhone(text)) return reply(token, askPackageFor(phone));
+  if (phone && isOnlyPhone(text)) return reply(token, ...askPackageFor(phone));
   if (waiting && /^[+\d\s.-]{5,}$/.test(text)) {
-    return reply(token, say('เบอร์ยังไม่ถูกต้องครับ 🙏 ขอเบอร์มือถือ 10 หลัก ขึ้นต้นด้วย 06, 08 หรือ 09 ครับ', quick([postback('ยกเลิก', 'a=cancel')])));
+    const count = text.replace(/\D/g, '').replace(/^66/, '0').length;
+    const why = count === 10 ? 'เบอร์นี้ไม่ใช่เบอร์มือถือครับ' : `เบอร์นี้มี ${count} หลักครับ`;
+    return reply(token, say(`${why} 🙏\nขอเบอร์มือถือ 10 หลัก ขึ้นต้นด้วย 06, 08 หรือ 09 ครับ`, quick([postback('ยกเลิก', 'a=cancel')])));
   }
 
   if (/^(สวัสดี|หวัดดี|ดีครับ|ดีค่ะ|เริ่ม|เมนู|menu|hi|hello)\s*(ครับ|คับ|ค่ะ|คะ|จ้า)?[\s!.]*$/i.test(text)) {
     return reply(token, ...welcome());
   }
-  if (/แนะนำ|อันไหนดี|สมัคร|สนใจ|แพ[็]?[กค]เก[็]?จ|โปรโมชั่น|^โปร|ราคา/.test(text)) return reply(token, ...packageMenu());
+  if (/^(เช็[กค]เบอร์|เบอร์ที่แจ้ง)/.test(text)) return reply(token, ...myNumberMessages(userId));
+  if (text.length <= 40 && /จำกัด|ไม่อั้น|unlimited/i.test(text)) {
+    const wantFree = /ไม่จำกัด|ไม่อั้น|unlimited/i.test(text);
+    const wantCapped = /จำกัด/.test(text.replace(/ไม่จำกัด/g, ''));
+    const list = onSale.filter(p => p.limited === wantCapped);
+    if (wantFree !== wantCapped && list.length) return reply(token, ...packageMenu(list, `โปร${wantCapped ? 'จำกัด' : 'ไม่จำกัด'}เน็ตมีตามนี้ครับ`));
+    return reply(token, ...compareMessages());
+  }
+  if (/เทียบ/.test(text)) return reply(token, ...compareMessages());
+  if (/ช่วยเลือก|แนะนำ|อันไหนดี|ตัวไหนดี/.test(text)) return reply(token, ...guideMessages());
+  if (/สมัคร|สนใจ|แพ[็]?[กค]เก[็]?จ|โปรโมชั่น|^โปร|ราคา/.test(text)) return reply(token, ...packageMenu());
 
   const brand = /^(ais|เอไอเอส)$/i.test(text) ? 'AIS' : /^(true|ทรู)$/i.test(text) ? 'TRUE' : '';
   const branded = onSale.filter(p => brand && p.name.startsWith(brand));
